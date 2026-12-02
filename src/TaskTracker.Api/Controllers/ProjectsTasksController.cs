@@ -26,12 +26,9 @@ public class ProjectsTasksController : ControllerBase
         if (userId is null)
             return Unauthorized();
 
-        var result = await _taskService.GetByProjectAsync(projectId, userId.Value);
+        var tasks = await _taskService.GetByProjectAsync(projectId, userId.Value);
 
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
-
-        return Ok(result.Value);
+        return Ok(tasks);
     }
 
     [HttpGet("{taskId:int}")]
@@ -42,12 +39,9 @@ public class ProjectsTasksController : ControllerBase
         if (userId is null)
             return Unauthorized();
 
-        var result = await _taskService.GetByIdAsync(projectId, taskId, userId.Value);
+        var task = await _taskService.GetByIdAsync(projectId, taskId, userId.Value);
 
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
-
-        return Ok(result.Value);
+        return Ok(task);
     }
 
     [HttpPost]
@@ -58,19 +52,16 @@ public class ProjectsTasksController : ControllerBase
         if (userId is null)
             return Unauthorized();
 
-        var result = await _taskService.CreateAsync(projectId, dto, userId.Value);
-
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
+        var task = await _taskService.CreateAsync(projectId, dto, userId.Value);
 
         return CreatedAtAction(
             nameof(GetById),
             new
             {
                 projectId,
-                taskId = result.Value.Id
+                taskId = task.Id
             },
-            result.Value);
+            task);
     }
 
     [HttpDelete("{taskId:int}")]
@@ -81,10 +72,7 @@ public class ProjectsTasksController : ControllerBase
         if (userId is null)
             return Unauthorized();
 
-        var result = await _taskService.DeleteAsync(projectId, taskId, userId.Value);
-
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
+        await _taskService.DeleteAsync(projectId, taskId, userId.Value);
 
         return NoContent();
     }
@@ -97,12 +85,9 @@ public class ProjectsTasksController : ControllerBase
         if (userId is null)
             return Unauthorized();
 
-        var result = await _taskService.UpdateDetailsAsync(projectId, taskId, dto, userId.Value);
+        var task = await _taskService.UpdateDetailsAsync(projectId, taskId, dto, userId.Value);
 
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
-
-        return Ok(result.Value);
+        return Ok(task);
     }
 
     [HttpPatch("{taskId:int}/assigneMember")]
@@ -113,12 +98,9 @@ public class ProjectsTasksController : ControllerBase
         if (userId is null)
             return Unauthorized();
 
-        var result = await _taskService.AssignMemberAsync(projectId, taskId, dto, userId.Value);
+        var task = await _taskService.AssignMemberAsync(projectId, taskId, dto, userId.Value);
 
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
-
-        return Ok(result.Value);
+        return Ok(task);
     }
 
     [HttpPatch("{taskId:int}/status")]
@@ -129,11 +111,8 @@ public class ProjectsTasksController : ControllerBase
         if (userId is null)
             return Unauthorized();
 
-        var result = await _taskService.UpdateStatusAsync(projectId, taskId, dto, userId.Value);
+        var task = await _taskService.UpdateStatusAsync(projectId, taskId, dto, userId.Value);
 
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
-
-        return Ok(result.Value);
+        return Ok(task);
     }
 }

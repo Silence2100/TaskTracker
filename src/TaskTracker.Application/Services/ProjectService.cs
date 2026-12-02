@@ -1,5 +1,4 @@
-﻿using TaskTracker.Application.Common;
-using TaskTracker.Application.Common.Errors;
+﻿using TaskTracker.Application.Common.Exceptions;
 using TaskTracker.Application.DTOs.Projects;
 using TaskTracker.Application.Interfaces;
 using TaskTracker.Application.Mappings;
@@ -28,22 +27,22 @@ public class ProjectService : IProjectService
             .ToList();
     }
 
-    public async Task<ProjectDto?> GetByIdAsync(Guid id)
+    public async Task<ProjectDto> GetByIdAsync(Guid id)
     {
-        var project = await _projectRepository.GetByIdAsync(id);
+        var project = await _projectRepository.GetByIdAsync(id) ?? throw new ProjectNotFoundException(id);
 
-        return project?.ToDto();
+        return project.ToDto();
     }
 
-    public async Task<Result<ProjectDto>> CreateAsync(CreateProjectDto dto, Guid userId)
+    public async Task<ProjectDto> CreateAsync(CreateProjectDto dto, Guid userId)
     {
         if (string.IsNullOrWhiteSpace(dto.Name) || dto.Name.Trim().Length > 200)
-            return Result<ProjectDto>.Failure(ProjectErrors.InvalidName);
+            throw new RequestValidationException("Project name must contain 1 to 200 characters.");
 
         var user = await _userRepository.GetByIdAsync(userId);
 
         if (user is null)
-            return Result<ProjectDto>.Failure(ProjectErrors.AccessDenied);
+            throw new AccessDeniedException(userId, reason: "Current user was not found.");
 
         var project = new Project(dto.Name);
 
@@ -51,146 +50,102 @@ public class ProjectService : IProjectService
 
         var created = await _projectRepository.CreateAsync(project);
 
-        return Result<ProjectDto>.Success(created.ToDto());
+        return created.ToDto();
     }
 
-    public async Task<Result<bool>> DeleteAsync(Guid projectId, Guid userId)
+    public async Task DeleteAsync(Guid projectId, Guid userId)
     {
-        var projectResult = await GetOwnedProjectAsync(projectId, userId);
-
-        if (projectResult.IsFailure)
-            return Result<bool>.Failure(projectResult.Error);
+        await GetOwnedProjectAsync(projectId, userId);
 
         var deleted = await _projectRepository.DeleteAsync(projectId);
 
         if (!deleted)
-            return Result<bool>.Failure(ProjectErrors.NotFound);
-
-        return Result<bool>.Success(true);
+            throw new ProjectNotFoundException(projectId);
     }
 
-    public async Task<Result<List<ProjectMemberDto>>> GetMembers(Guid userId, Guid projectId)
+    public async Task<List<ProjectMemberDto>> GetMembers(Guid userId, Guid projectId)
     {
-        var projectResult = await GetOwnedProjectAsync(projectId, userId);
-
-        if (projectResult.IsFailure)
-            return Result<List<ProjectMemberDto>>.Failure(projectResult.Error);
-
-        var project = projectResult.Value;
+        var project = await GetOwnedProjectAsync(projectId, userId);
 
         var result = new List<ProjectMemberDto>();
 
         foreach (var member in project.Members)
             result.Add(await ToMemberDtoAsync(member));
 
-        return Result<List<ProjectMemberDto>>.Success(result);
+        return result;
     }
 
-    public async Task<Result<ProjectMemberDto>> AddMemberAsync(Guid projectId, Guid userId, Guid currentUserId)
+    public async Task<ProjectMemberDto> AddMemberAsync(Guid projectId, Guid userId, Guid currentUserId)
     {
         if (userId == Guid.Empty)
-            return Result<ProjectMemberDto>.Failure(MemberErrors.InvalidUserId);
+            throw new RequestValidationException("User ID cannot be empty.");
 
-        var projectResult = await GetOwnedProjectAsync(projectId, currentUserId, forUpdate: true);
+        var project = await GetOwnedProjectAsync(projectId, currentUserId, forUpdate: true);
 
-        if (projectResult.IsFailure)
-            return Result<ProjectMemberDto>.Failure(projectResult.Error);
+        var user = await _userRepository.GetByIdAsync(userId) ?? throw new UserNotFoundException(userId);
 
-        var user = await _userRepository.GetByIdAsync(userId);
-
-        if (user is null)
-            return Result<ProjectMemberDto>.Failure(MemberErrors.UserNotFound);
-
-        var project = projectResult.Value;
-
-        var member = project.AddMember(userId, ProjectRole.Member);
-
-        if (member is null)
-            return Result<ProjectMemberDto>.Failure(MemberErrors.AlreadyExists);
+        var member = project.AddMember(userId, ProjectRole.Member) ?? throw new ProjectMemberAlreadyExistsException(projectId, userId);
 
         await _projectRepository.SaveChangesAsync();
 
-        return Result<ProjectMemberDto>.Success(
-            await ToMemberDtoAsync(member));
+        return await ToMemberDtoAsync(member);
     }
 
-    public async Task<Result<bool>> RemoveMemberAsync(Guid projectId, Guid userId, Guid currentUserId)
+    public async Task RemoveMemberAsync(Guid projectId, Guid userId, Guid currentUserId)
     {
         if (userId == Guid.Empty)
-            return Result<bool>.Failure(MemberErrors.InvalidUserId);
+            throw new RequestValidationException("User ID cannot be empty.");
 
-        var projectResult = await GetOwnedProjectAsync(projectId, currentUserId, forUpdate: true);
+        var project = await GetOwnedProjectAsync(projectId, currentUserId, forUpdate: true);
 
-        if (projectResult.IsFailure)
-            return Result<bool>.Failure(projectResult.Error);
-
-        var project = projectResult.Value;
-
-        var member = project.FindMember(userId);
-
-        if (member is null)
-            return Result<bool>.Failure(MemberErrors.NotFound);
+        if (project.FindMember(userId) is null)
+            throw new ProjectMemberNotFoundException(projectId, userId);
 
         if (project.IsLastOwner(userId))
-            return Result<bool>.Failure(MemberErrors.LastOwner);
+            throw new LastProjectOwnerException(projectId, userId);
 
         if (!project.RemoveMember(userId))
-            return Result<bool>.Failure(MemberErrors.NotFound);
+            throw new ProjectMemberNotFoundException(projectId, userId);
 
         await _projectRepository.SaveChangesAsync();
-
-        return Result<bool>.Success(true);
     }
 
-    public async Task<Result<ProjectMemberDto>> UpdateMemberRoleAsync(Guid projectId, UpdateProjectMemberRoleDto dto, Guid currentUserId)
+    public async Task<ProjectMemberDto> UpdateMemberRoleAsync(Guid projectId, UpdateProjectMemberRoleDto dto, Guid currentUserId)
     {
         if (dto.UserId == Guid.Empty)
-            return Result<ProjectMemberDto>.Failure(MemberErrors.InvalidUserId);
+            throw new RequestValidationException("User ID cannot be empty.");
 
         if (!Enum.IsDefined(typeof(ProjectRole), dto.Role))
-            return Result<ProjectMemberDto>.Failure(MemberErrors.InvalidRole);
+            throw new RequestValidationException("Invalid project member role.");
 
-        var projectResult = await GetOwnedProjectAsync(projectId, currentUserId, forUpdate: true);
+        var project = await GetOwnedProjectAsync(projectId, currentUserId, forUpdate: true);
 
-        if (projectResult.IsFailure)
-            return Result<ProjectMemberDto>.Failure(projectResult.Error);
-
-        var project = projectResult.Value;
-
-        var member = project.FindMember(dto.UserId);
-
-        if (member is null)
-            return Result<ProjectMemberDto>.Failure(MemberErrors.NotFound);
+        if (project.FindMember(dto.UserId) is null)
+            throw new ProjectMemberNotFoundException(projectId, dto.UserId);
 
         if (project.IsLastOwner(dto.UserId) && dto.Role != ProjectRole.Owner)
-            return Result<ProjectMemberDto>.Failure(MemberErrors.LastOwner);
+            throw new LastProjectOwnerException(projectId, dto.UserId);
 
-        var updatedMember = project.UpdateMemberRole(dto.UserId, dto.Role);
-
-        if (updatedMember is null)
-            return Result<ProjectMemberDto>.Failure(MemberErrors.LastOwner);
+        var updatedMember = project.UpdateMemberRole(dto.UserId, dto.Role) ?? throw new LastProjectOwnerException(projectId, dto.UserId);
 
         await _projectRepository.SaveChangesAsync();
 
-        return Result<ProjectMemberDto>.Success(
-            await ToMemberDtoAsync(updatedMember));
+        return await ToMemberDtoAsync(updatedMember);
     }
 
-    private async Task<Result<Project>> GetOwnedProjectAsync(Guid projectId, Guid currentUserId, bool forUpdate = false)
+    private async Task<Project> GetOwnedProjectAsync(Guid projectId, Guid currentUserId, bool forUpdate = false)
     {
-        var project = forUpdate
+        var project = (forUpdate
             ? await _projectRepository.GetForUpdateAsync(projectId)
-            : await _projectRepository.GetByIdAsync(projectId);
-
-        if (project is null)
-            return Result<Project>.Failure(ProjectErrors.NotFound);
+            : await _projectRepository.GetByIdAsync(projectId))
+            ?? throw new ProjectNotFoundException(projectId);
 
         var role = project.GetMemberRole(currentUserId);
 
         if (role != ProjectRole.Owner)
-            return Result<Project>.Failure(ProjectErrors.AccessDenied);
+            throw new AccessDeniedException(currentUserId, projectId, reason: "Only the project owner can manage the project.");
 
-        return Result<Project>.Success(project);
+        return project;
     }
 
     private async Task<ProjectMemberDto> ToMemberDtoAsync(ProjectMember member)

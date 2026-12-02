@@ -1,5 +1,4 @@
-﻿using TaskTracker.Application.Common;
-using TaskTracker.Application.Common.Errors;
+﻿using TaskTracker.Application.Common.Exceptions;
 using TaskTracker.Application.DTOs.Tasks;
 using TaskTracker.Application.Interfaces;
 using TaskTracker.Application.Mappings;
@@ -17,69 +16,50 @@ public class TaskService : ITaskService
         _projectRepository = projectRepository;
     }
 
-    public async Task<Result<List<TaskDto>>> GetByProjectAsync(Guid projectId, Guid userId)
+    public async Task<List<TaskDto>> GetByProjectAsync(Guid projectId, Guid userId)
     {
-        var project = await _projectRepository.GetByIdAsync(projectId);
-
-        if (project is null)
-            return Result<List<TaskDto>>.Failure(ProjectErrors.NotFound);
+        var project = await _projectRepository.GetByIdAsync(projectId) ?? throw new ProjectNotFoundException(projectId);
 
         if (!project.IsMember(userId))
-            return Result<List<TaskDto>>.Failure(TaskErrors.AccessDenied);
+            throw new AccessDeniedException(userId, projectId, reason: "User is not a member of the project.");
 
-        var tasks = project.Tasks
+        return project.Tasks
             .OrderByDescending(task => task.CreatedAt)
-            .Select(task =>
-            {
-                var dto = task.ToDto();
-                dto.ProjectName = project.Name;
-
-                return dto;
-            })
+            .Select(task => ToTaskDto(task, project.Name))
             .ToList();
-
-        return Result<List<TaskDto>>.Success(tasks);
     }
 
-    public async Task<Result<TaskDto>> GetByIdAsync(Guid projectId, int taskId, Guid userId)
+    public async Task<TaskDto> GetByIdAsync(Guid projectId, int taskId, Guid userId)
     {
-        var project = await _projectRepository.GetByIdAsync(projectId);
-
-        if (project is null)
-            return Result<TaskDto>.Failure(ProjectErrors.NotFound);
+        var project = await _projectRepository.GetByIdAsync(projectId) ?? throw new ProjectNotFoundException(projectId);
 
         if (!project.IsMember(userId))
-            return Result<TaskDto>.Failure(TaskErrors.AccessDenied);
+            throw new AccessDeniedException(userId, projectId, reason: "User is not a member of the project.");
 
-        var task = project.FindTask(taskId);
+        var task = project.FindTask(taskId) ?? throw new TaskNotFoundException(projectId, taskId);
 
-        if (task is null)
-            return Result<TaskDto>.Failure(TaskErrors.NotFound);
-
-        return Result<TaskDto>.Success(ToTaskDto(task, project.Name));
+        return ToTaskDto(task, project.Name);
     }
 
-    public async Task<Result<TaskDto>> CreateAsync(Guid projectId, CreateTaskDto dto, Guid authorId)
+    public async Task<TaskDto> CreateAsync(Guid projectId, CreateTaskDto dto, Guid authorId)
     {
         if (string.IsNullOrWhiteSpace(dto.Title) || dto.Title.Trim().Length > 200)
-            return Result<TaskDto>.Failure(TaskErrors.InvalidTitle);
+            throw new RequestValidationException("Title must contain 1 to 200 characters.");
 
         if (dto.Description?.Length > 2000)
-            return Result<TaskDto>.Failure(TaskErrors.InvalidDescription);
+            throw new RequestValidationException("Description cannot exceed 2000 characters.");
 
         if (dto.AssignedUserId == Guid.Empty)
-            return Result<TaskDto>.Failure(TaskErrors.InvalidAssignee);
+            throw new RequestValidationException("Assigned user ID cannot be empty.");
 
-        var project = await _projectRepository.GetForUpdateAsync(projectId);
-
-        if (project is null)
-            return Result<TaskDto>.Failure(ProjectErrors.NotFound);
+        var project = await _projectRepository.GetForUpdateAsync(projectId) 
+            ?? throw new ProjectNotFoundException(projectId);
 
         if (!project.IsMember(authorId))
-            return Result<TaskDto>.Failure(TaskErrors.AuthorNotProjectMember);
+            throw new AccessDeniedException(authorId, projectId, reason: "Task author is not a member of the project.");
 
         if (dto.AssignedUserId is not null && !project.IsMember(dto.AssignedUserId))
-            return Result<TaskDto>.Failure(TaskErrors.AssigneeNotProjectMember);
+            throw new RequestValidationException("Assigned user is not a member of the project.");
 
         var task = new TaskItem
         {
@@ -98,109 +78,84 @@ public class TaskService : ITaskService
 
         await _projectRepository.SaveChangesAsync();
 
-        return Result<TaskDto>.Success(ToTaskDto(task, project.Name));
+        return ToTaskDto(task, project.Name);
     }
 
-    public async Task<Result<bool>> DeleteAsync(Guid projectId, int taskId, Guid userId)
+    public async Task DeleteAsync(Guid projectId, int taskId, Guid userId)
     {
-        var projectResult = await GetProjectForEditAsync(projectId, userId);
-
-        if (projectResult.IsFailure)
-            return Result<bool>.Failure(projectResult.Error);
-
-        var project = projectResult.Value;
+        var project = await GetProjectForEditAsync(projectId, userId);
 
         if (!project.RemoveTask(taskId))
-            return Result<bool>.Failure(TaskErrors.NotFound);
+            throw new TaskNotFoundException(projectId, taskId);
 
         await _projectRepository.SaveChangesAsync();
-
-        return Result<bool>.Success(true);
     }
 
-    public async Task<Result<TaskDto>> UpdateDetailsAsync(Guid projectId, int taskId, UpdateTaskDto dto, Guid userId)
+    public async Task<TaskDto> UpdateDetailsAsync(Guid projectId, int taskId, UpdateTaskDto dto, Guid userId)
     {
         if (string.IsNullOrWhiteSpace(dto.Title) || dto.Title.Trim().Length > 200)
-            return Result<TaskDto>.Failure(TaskErrors.InvalidTitle);
+            throw new RequestValidationException("Title must contain 1 to 200 characters.");
 
         if (dto.Description?.Length > 2000)
-            return Result<TaskDto>.Failure(TaskErrors.InvalidDescription);
+            throw new RequestValidationException("Description cannot exceed 2000 characters.");
 
-        var projectResult = await GetProjectForEditAsync(projectId, userId);
+        var project = await GetProjectForEditAsync(projectId, userId);
 
-        if (projectResult.IsFailure)
-            return Result<TaskDto>.Failure(projectResult.Error);
-
-        var project = projectResult.Value;
-
-        var task = project.UpdateTaskDetails(taskId, dto.Title, dto.Description);
-
-        if (task is null)
-            return Result<TaskDto>.Failure(TaskErrors.NotFound);
+        var task = project.UpdateTaskDetails(taskId, dto.Title, dto.Description)
+            ?? throw new TaskNotFoundException(projectId, taskId);
 
         await _projectRepository.SaveChangesAsync();
 
-        return Result<TaskDto>.Success(ToTaskDto(task, project.Name));
+        return ToTaskDto(task, project.Name);
     }
 
-    public async Task<Result<TaskDto>> AssignMemberAsync(Guid projectId, int taskId, AssignTaskMemberDto dto, Guid userId)
+    public async Task<TaskDto> AssignMemberAsync(Guid projectId, int taskId, AssignTaskMemberDto dto, Guid userId)
     {
         if (dto.AssignedUserId == Guid.Empty)
-            return Result<TaskDto>.Failure(TaskErrors.InvalidAssignee);
+            throw new RequestValidationException("Assigned user ID cannot be empty.");
 
-        var projectResult = await GetProjectForEditAsync(projectId, userId);
-
-        if (projectResult.IsFailure)
-            return Result<TaskDto>.Failure(projectResult.Error);
-
-        var project = projectResult.Value;
+        var project = await GetProjectForEditAsync(projectId, userId);
 
         if (project.FindTask(taskId) is null)
-            return Result<TaskDto>.Failure(TaskErrors.NotFound);
+            throw new TaskNotFoundException(projectId, taskId);
 
         if (dto.AssignedUserId is not null && !project.IsMember(dto.AssignedUserId))
-            return Result<TaskDto>.Failure(TaskErrors.AssigneeNotProjectMember);
+            throw new RequestValidationException("Assigned user is not a member of the project.");
 
-        var task = project.AssignTaskMember(taskId, dto.AssignedUserId)!;
+        var task = project.AssignTaskMember(taskId, dto.AssignedUserId)
+            ?? throw new TaskNotFoundException(projectId, taskId);
 
         await _projectRepository.SaveChangesAsync();
 
-        return Result<TaskDto>.Success(ToTaskDto(task, project.Name));
+        return ToTaskDto(task, project.Name);
     }
 
-    public async Task<Result<TaskDto>> UpdateStatusAsync(Guid projectId, int taskId, UpdateTaskStatusDto dto, Guid userId)
+    public async Task<TaskDto> UpdateStatusAsync(Guid projectId, int taskId, UpdateTaskStatusDto dto, Guid userId)
     {
         if (!Enum.IsDefined(typeof(TaskItemStatus), dto.Status))
-            return Result<TaskDto>.Failure(TaskErrors.InvalidStatus);
+            throw new RequestValidationException("Invalid task status.");
 
-        var projectResult = await GetProjectForEditAsync(projectId, userId);
+        var project = await GetProjectForEditAsync(projectId, userId);
 
-        if (projectResult.IsFailure)
-            return Result<TaskDto>.Failure(projectResult.Error);
-
-        var project = projectResult.Value;
-
-        var task = project.ChangeTaskStatus(taskId, dto.Status);
-
-        if (task is null)
-            return Result<TaskDto>.Failure(TaskErrors.NotFound);
+        var task = project.ChangeTaskStatus(taskId, dto.Status)
+            ?? throw new TaskNotFoundException(projectId, taskId);
 
         await _projectRepository.SaveChangesAsync();
 
-        return Result<TaskDto>.Success(ToTaskDto(task, project.Name));
+        return ToTaskDto(task, project.Name);
     }
 
-    private async Task<Result<Project>> GetProjectForEditAsync(Guid projectId, Guid userId)
+    private async Task<Project> GetProjectForEditAsync(Guid projectId, Guid userId)
     {
-        var project = await _projectRepository.GetForUpdateAsync(projectId);
-
-        if (project is null)
-            return Result<Project>.Failure(ProjectErrors.NotFound);
+        var project = await _projectRepository.GetForUpdateAsync(projectId)
+            ?? throw new ProjectNotFoundException(projectId);
 
         if (!project.IsMember(userId))
-            return Result<Project>.Failure(TaskErrors.AccessDenied);
+        {
+            throw new AccessDeniedException(userId, projectId, reason: "User is not a member of the project.");
+        }
 
-        return Result<Project>.Success(project);
+        return project;
     }
 
     private static TaskDto ToTaskDto(TaskItem task, string projectName)

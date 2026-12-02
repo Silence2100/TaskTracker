@@ -34,9 +34,6 @@ public class ProjectsController : ControllerBase
     {
         var project = await _projectService.GetByIdAsync(projectId);
 
-        if (project is null)
-            return NotFound();
-
         return Ok(project);
     }
 
@@ -48,15 +45,12 @@ public class ProjectsController : ControllerBase
         if (userId is null)
             return Unauthorized();
 
-        var result = await _projectService.CreateAsync(dto, userId.Value);
-
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
+        var project = await _projectService.CreateAsync(dto, userId.Value);
 
         return CreatedAtAction(
             nameof(GetById),
-            new { projectId = result.Value.Id },
-            result.Value);
+            new { projectId = project.Id },
+            project);
     }
 
     [HttpDelete("{projectId:guid}")]
@@ -67,10 +61,7 @@ public class ProjectsController : ControllerBase
         if (userId is null)
             return Unauthorized();
 
-        var result = await _projectService.DeleteAsync(projectId, userId.Value);
-
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
+        await _projectService.DeleteAsync(projectId, userId.Value);
 
         return NoContent();
     }

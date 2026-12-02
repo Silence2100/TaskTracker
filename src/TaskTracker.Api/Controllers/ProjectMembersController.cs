@@ -26,12 +26,9 @@ public class ProjectMembersController : ControllerBase
         if (currentUserId is null)
             return Unauthorized();
 
-        var result = await _projectService.GetMembers(currentUserId.Value, projectId);
+        var members = await _projectService.GetMembers(currentUserId.Value, projectId);
 
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
-
-        return Ok(result.Value);
+        return Ok(members);
     }
 
     [HttpPost]
@@ -42,12 +39,9 @@ public class ProjectMembersController : ControllerBase
         if (currentUserId is null)
             return Unauthorized();
 
-        var result = await _projectService.AddMemberAsync(projectId, userId, currentUserId.Value);
+        var member = await _projectService.AddMemberAsync(projectId, userId, currentUserId.Value);
 
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
-
-        return StatusCode(StatusCodes.Status201Created, result.Value);
+        return StatusCode(StatusCodes.Status201Created, member);
     }
 
     [HttpDelete]
@@ -58,10 +52,7 @@ public class ProjectMembersController : ControllerBase
         if (currentUserId is null)
             return Unauthorized();
 
-        var result = await _projectService.RemoveMemberAsync(projectId, userId, currentUserId.Value);
-
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
+        await _projectService.RemoveMemberAsync(projectId, userId, currentUserId.Value);
 
         return NoContent();
     }
@@ -74,11 +65,8 @@ public class ProjectMembersController : ControllerBase
         if (currentUserId is null)
             return Unauthorized();
 
-        var result = await _projectService.UpdateMemberRoleAsync(projectId, dto, currentUserId.Value);
+        var member = await _projectService.UpdateMemberRoleAsync(projectId, dto, currentUserId.Value);
 
-        if (result.IsFailure)
-            return result.Error.ToActionResult(this);
-
-        return Ok(result.Value);
+        return Ok(member);
     }
 }
